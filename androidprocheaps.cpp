@@ -14,17 +14,18 @@
  * limitations under the License.
  */
 
-#include <android-base/stringprintf.h>
 #include <set>
 
-#include "meminfo_private.h"
+#include <android-base/strings.h>
+#include <meminfo_private.h>
 
 namespace android {
 namespace meminfo {
 
 bool ExtractAndroidHeapStats(int pid, AndroidHeapStats* stats, bool* foundSwapPss,
-                            AndroidBitmapStats* bitmap_stats) {
-    std::string smaps_path = base::StringPrintf("/proc/%d/smaps", pid);
+                             AndroidBitmapStats* bitmap_stats) {
+    std::string smaps_path =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid), "/smaps");
     return ExtractAndroidHeapStatsFromFile(smaps_path, stats, foundSwapPss, bitmap_stats);
 }
 
@@ -210,9 +211,10 @@ bool ExtractAndroidHeapStatsFromFile(const std::string& smaps_path, AndroidHeapS
             stats[sub_heap].swappedOutPss += usage.swap_pss;
         }
 
-        if (bitmap_stats && (name.starts_with("bitmap/") ||
-                            name.starts_with("/dev/ashmem/bitmap/") ||
-                            name.starts_with("/memfd:bitmap/"))) {
+        if (bitmap_stats &&
+            (name == "bitmap" || name.starts_with("bitmap/") ||
+             name.starts_with("/dev/ashmem/bitmap") ||
+             name.starts_with("/memfd:bitmap"))) {
             bitmap_stats->total_count++;
             bitmap_stats->total_size_kb += (vma.end - vma.start) / 1024;
             if (unique_bitmap_inodes.find(vma.inode) == unique_bitmap_inodes.end()) {

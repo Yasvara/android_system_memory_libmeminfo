@@ -20,7 +20,6 @@
 
 #include <functional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include "meminfo.h"
@@ -173,15 +172,6 @@ bool SmapsOrRollupPssFromFile(const std::string& path, uint64_t* pss);
 // Same as ProcMemInfo::StatusVmRSS but reads the statistics directly from a file.
 // The file MUST be in the same format as /proc/<pid>/status.
 bool StatusVmRSSFromFile(const std::string& path, uint64_t* rss);
-
-// The output format that can be specified by user.
-enum class Format { INVALID = 0, RAW, JSON, CSV };
-
-Format GetFormat(std::string_view arg);
-
-std::string EscapeCsvString(const std::string& raw);
-
-std::string EscapeJsonString(const std::string& raw);
 
 }  // namespace meminfo
 }  // namespace android

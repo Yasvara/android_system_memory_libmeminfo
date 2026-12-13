@@ -31,24 +31,33 @@
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
-#include <android-base/stringprintf.h>
 #include <android-base/unique_fd.h>
 #include <procinfo/process_map.h>
+#include <android-base/strings.h>
 
-#include "meminfo_private.h"
+#include <meminfo_private.h>
+
+using Format = ::android::smapinfo::Format;
 
 namespace android {
 namespace meminfo {
 
+static std::string g_procfs_dir = "/proc";
+
+void set_procfs_dir(const std::string& path) {
+    g_procfs_dir = path;
+}
+
+std::string get_procfs_dir() {
+    return g_procfs_dir;
+}
+
 // List of VMA names that we don't want to process:
 //   - On ARM32, [vectors] is a special VMA that is outside of pagemap range.
-//   - On x86, [vsyscall] is a kernel memory that is outside of pagemap range.
-static const std::vector<std::string> g_excluded_vmas = {
-    "[vectors]",
-#ifdef __x86_64__
-    "[vsyscall]"
-#endif
-};
+//   - [vsyscall] is a kernel memory that is outside of pagemap range on x86.
+//     We exclude it on all architectures to support offline verification
+//     on non-x86 architectures using stashed x86 testdata (which contains it).
+static const std::vector<std::string> g_excluded_vmas = {"[vectors]", "[vsyscall]"};
 
 static void add_mem_usage(MemUsage* to, const MemUsage& from) {
     to->vss += from.vss;
@@ -156,7 +165,8 @@ static bool parse_smaps_field(const char* line, MemUsage* stats) {
 }
 
 bool ProcMemInfo::ResetWorkingSet(pid_t pid) {
-    std::string clear_refs_path = ::android::base::StringPrintf("/proc/%d/clear_refs", pid);
+    std::string clear_refs_path =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid), "/clear_refs");
     if (!::android::base::WriteStringToFile("1\n", clear_refs_path)) {
         PLOG(ERROR) << "Failed to write to " << clear_refs_path;
         return false;
@@ -193,7 +203,8 @@ const std::vector<Vma>& ProcMemInfo::MapsWithoutUsageStats() {
 }
 
 static int GetPagemapFd(pid_t pid) {
-    std::string pagemap_file = ::android::base::StringPrintf("/proc/%d/pagemap", pid);
+    std::string pagemap_file =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid), "/pagemap");
     int fd = TEMP_FAILURE_RETRY(open(pagemap_file.c_str(), O_RDONLY | O_CLOEXEC));
     if (fd == -1) {
         PLOG(ERROR) << "Failed to open " << pagemap_file;
@@ -275,8 +286,8 @@ const MemUsage& ProcMemInfo::Wss() {
 }
 
 bool ProcMemInfo::ForEachVma(const VmaCallback& callback, bool use_smaps) {
-    std::string path =
-            ::android::base::StringPrintf("/proc/%d/%s", pid_, use_smaps ? "smaps" : "maps");
+    std::string path = ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/",
+                                               use_smaps ? "smaps" : "maps");
     return ForEachVmaFromFile(path, callback, use_smaps);
 }
 
@@ -306,7 +317,9 @@ bool ProcMemInfo::ForEachVmaFromMaps(const VmaCallback& callback) {
         callback(vma);
     };
 
-    bool success = ::android::procinfo::ReadProcessMaps(pid_, vmaCollect);
+    std::string maps_file =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/maps");
+    bool success = ::android::procinfo::ReadMapFile(maps_file, vmaCollect);
 
     return success;
 }
@@ -326,25 +339,29 @@ bool ProcMemInfo::ForEachVmaFromMaps(const VmaCallback& callback, std::string& m
         callback(vma);
     };
 
-    bool success = ::android::procinfo::ReadProcessMaps(pid_, vmaCollect, mapsBuffer);
+    std::string maps_file =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/maps");
+    bool success = ::android::procinfo::ReadMapFile(maps_file, vmaCollect, mapsBuffer);
 
     return success;
 }
 
 bool ProcMemInfo::SmapsOrRollup(MemUsage* stats) const {
-    std::string path = ::android::base::StringPrintf(
-            "/proc/%d/%s", pid_, IsSmapsRollupSupported() ? "smaps_rollup" : "smaps");
+    std::string path = ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/",
+                                               IsSmapsRollupSupported() ? "smaps_rollup" : "smaps");
     return SmapsOrRollupFromFile(path, stats);
 }
 
 bool ProcMemInfo::SmapsOrRollupPss(uint64_t* pss) const {
-    std::string path = ::android::base::StringPrintf(
-            "/proc/%d/%s", pid_, IsSmapsRollupSupported() ? "smaps_rollup" : "smaps");
+    std::string path = ::android::base::StrCat(
+            get_procfs_dir(), "/", std::to_string(pid_), "/",
+            IsSmapsRollupSupported() ? "smaps_rollup" : "smaps");
     return SmapsOrRollupPssFromFile(path, pss);
 }
 
 bool ProcMemInfo::StatusVmRSS(uint64_t* rss) const {
-    std::string path = ::android::base::StringPrintf("/proc/%d/status", pid_);
+    std::string path =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/status");
     return StatusVmRSSFromFile(path, rss);
 }
 
@@ -364,7 +381,8 @@ const std::vector<uint64_t>& ProcMemInfo::SwapOffsets() {
 
 bool ProcMemInfo::PageMap(const Vma& vma, std::vector<uint64_t>* pagemap) {
     pagemap->clear();
-    std::string pagemap_file = ::android::base::StringPrintf("/proc/%d/pagemap", pid_);
+    std::string pagemap_file =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/pagemap");
     ::android::base::unique_fd pagemap_fd(
             TEMP_FAILURE_RETRY(open(pagemap_file.c_str(), O_RDONLY | O_CLOEXEC)));
     if (pagemap_fd == -1) {
@@ -401,7 +419,8 @@ bool ProcMemInfo::ReadMaps(bool get_wss, bool use_pageidle, bool get_usage_stats
     if (!maps_.empty()) return true;
 
     // parse and read /proc/<pid>/maps
-    std::string maps_file = ::android::base::StringPrintf("/proc/%d/maps", pid_);
+    std::string maps_file =
+            ::android::base::StrCat(get_procfs_dir(), "/", std::to_string(pid_), "/maps");
     if (!::android::procinfo::ReadMapFile(
                 maps_file, [&](const android::procinfo::MapInfo& mapinfo) {
                     if (std::find(g_excluded_vmas.begin(), g_excluded_vmas.end(), mapinfo.name) ==
@@ -665,7 +684,8 @@ bool IsSmapsRollupSupported() {
     }
 
     // Check the calling process for smaps_rollup since it is guaranteed to be alive
-    if (access("/proc/self/smaps_rollup", F_OK | R_OK)) {
+    std::string self_rollup = get_procfs_dir() + "/self/smaps_rollup";
+    if (access(self_rollup.c_str(), F_OK | R_OK)) {
         g_rollup_support.store(UNSUPPORTED, std::memory_order_relaxed);
         return false;
     }

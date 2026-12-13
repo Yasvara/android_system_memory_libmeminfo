@@ -28,11 +28,15 @@
 namespace android {
 namespace elfutils {
 
-std::unique_ptr<ElfFile> ElfFile::createFromIdent(const std::string& path) {
+std::unique_ptr<ElfFile> ElfFile::createFromIdent(const std::string& path, uint64_t offset,
+                                                  const std::string& sourceArchive,
+                                                  const std::string& originalPath) {
     std::ifstream elfStream(path, std::ios::binary);
     if (!elfStream) {
         return {};
     }
+
+    elfStream.seekg(offset);
 
     // Read the ELF identity.
     // See: https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/elf.h#L334
@@ -51,16 +55,18 @@ std::unique_ptr<ElfFile> ElfFile::createFromIdent(const std::string& path) {
     // Check for 32/64 bit.
     char classNum = elfIdent[EI_CLASS];
     if (classNum == ELFCLASS32) {
-        return std::make_unique<Elf32_File>(path);
+        return std::make_unique<Elf32_File>(path, offset, sourceArchive, originalPath);
     } else if (classNum == ELFCLASS64) {
-        return std::make_unique<Elf64_File>(path);
+        return std::make_unique<Elf64_File>(path, offset, sourceArchive, originalPath);
     }
 
     return {};
 }
 
-std::unique_ptr<ElfFile> ElfFile::create(const std::string& path) {
-    auto elfFile = createFromIdent(path);
+std::unique_ptr<ElfFile> ElfFile::create(const std::string& path, uint64_t offset,
+                                         const std::string& sourceArchive,
+                                         const std::string& originalPath) {
+    auto elfFile = createFromIdent(path, offset, sourceArchive, originalPath);
     if (!elfFile) {
         return {};
     }

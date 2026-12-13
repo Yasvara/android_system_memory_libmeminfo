@@ -15,6 +15,7 @@
 //
 
 package {
+    default_team: "trendy_team_android_kernel",
     default_applicable_licenses: ["Android-Apache-2.0"],
 }
 
@@ -51,10 +52,14 @@ cc_library {
         "include",
         "libdmabufinfo/include",
     ],
+    local_include_dirs: [
+        "libsmapinfo/include", // for meminfo_private.h
+    ],
     export_shared_lib_headers: ["libbase"],
     header_libs: ["bpf_headers"],
     srcs: [
         "androidprocheaps.cpp",
+        "kernel_page_size.cpp",
         "pageacct.cpp",
         "procmeminfo.cpp",
         "sysmeminfo.cpp",
@@ -68,45 +73,19 @@ cc_library {
     min_sdk_version: "S",
 }
 
-cc_test {
-    name: "libmeminfo_test",
-    test_suites: ["device-tests"],
-    defaults: ["libmeminfo_defaults"],
-    require_root: true,
-
-    static_libs: [
-        "libmeminfo",
-        "libbase",
-        "liblog",
-    ],
-
-    shared_libs: ["libvintf"],
-
-    srcs: [
-        "libmeminfo_test.cpp",
-    ],
-
-    data: [
-        "testdata1/*",
-        "testdata2/*",
-    ],
+cc_library_static {
+    name: "libmeminfo_page_size",
+    host_supported: true,
+    srcs: ["kernel_page_size.cpp"],
+    export_include_dirs: ["include"],
+    stl: "c++_static",
+    sdk_version: "current",
 }
 
-cc_benchmark {
-    name: "libmeminfo_benchmark",
-    srcs: [
-        "libmeminfo_benchmark.cpp",
-    ],
-    static_libs: [
-        "libbase",
-        "liblog",
-        "libmeminfo",
-        "libprocinfo",
-    ],
-
-    data: [
-        "testdata1/*",
-    ],
+cc_library_headers {
+    name: "libmeminfo_private_headers",
+    export_include_dirs: ["."],
+    host_supported: true,
 }
 
 cc_library_headers {

@@ -43,18 +43,39 @@
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
 #include <android-base/strings.h>
-#include <android-base/stringprintf.h>
 #include <android-base/unique_fd.h>
 #include <dmabufinfo/dmabuf_per_buffer_stats.h>
 
-#include "meminfo_private.h"
+#include <meminfo/procmeminfo.h>
 #include "libdmabufinfo/dmabuf_sysfs_stats.h"
+#include <meminfo_private.h>
 
 namespace android {
 namespace meminfo {
 
 using DmabufTotal = dmabufinfo::DmabufTotal;
 using ExporterName = dmabufinfo::DmabufPerBufferStats::ExporterName;
+
+// Global sysfs directory redirect. Default to standard "/sys".
+// This scaffolding is used during offline testing to redirect all /sys path accesses
+// to a stashed mock directory containing deterministic sysfs inputs.
+static std::string g_sysfs_dir = "/sys";
+
+void set_sysfs_dir(const std::string& path) {
+    g_sysfs_dir = path;
+}
+
+std::string get_sysfs_dir() {
+    return g_sysfs_dir;
+}
+
+static std::string redirect_path(const std::string& path) {
+    std::string redirected_path = path;
+    if (android::base::StartsWith(redirected_path, "/proc/")) {
+        redirected_path.replace(0, 5, get_procfs_dir());
+    }
+    return redirected_path;
+}
 
 bool SysMemInfo::ReadMemInfo(const char* path) {
     return ReadMemInfo(path, SysMemInfo::kDefaultSysMemInfoTags.size(),
@@ -96,9 +117,10 @@ uint64_t SysMemInfo::ReadVmallocInfo() {
 bool SysMemInfo::ReadMemInfo(const char* path, size_t ntags, const std::string_view* tags,
                              std::function<void(std::string_view, uint64_t)> store_val) {
     char buffer[4096];
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    std::string redirected_path = redirect_path(path);
+    int fd = open(redirected_path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        PLOG(ERROR) << "Failed to open file :" << path;
+        PLOG(ERROR) << "Failed to open file :" << redirected_path;
         return false;
     }
 
@@ -131,7 +153,7 @@ bool SysMemInfo::ReadMemInfo(const char* path, size_t ntags, const std::string_v
                 char* endptr = nullptr;
                 uint64_t val = strtoull(p, &endptr, 10);
                 if (p == endptr) {
-                    PLOG(ERROR) << "Failed to parse line:" << lineno + 1 << " in file: " << path;
+                    LOG(ERROR) << "Failed to parse line:" << lineno + 1 << " in file: " << path;
                     return false;
                 }
                 store_val(tag, val);
@@ -162,7 +184,9 @@ uint64_t SysMemInfo::mem_zram_kb(const char* zram_dev_cstr) const {
 
     constexpr uint32_t kMaxZramDevices = 256;
     for (uint32_t i = 0; i < kMaxZramDevices; i++) {
-        std::string zram_dev_abspath = ::android::base::StringPrintf("/sys/block/zram%u/", i);
+        // Redirect /sys/block/zram<id> to the configured mock sysfs directory for offline testing.
+        std::string zram_dev_abspath =
+                ::android::base::StrCat(get_sysfs_dir(), "/block/zram", std::to_string(i), "/");
         if (access(zram_dev_abspath.c_str(), F_OK)) {
             // We assume zram devices appear in range 0-255 and appear always in sequence
             // under /sys/block. So, stop looking for them once we find one is missing.
@@ -181,24 +205,24 @@ uint64_t SysMemInfo::mem_zram_kb(const char* zram_dev_cstr) const {
 }
 
 bool SysMemInfo::MemZramDevice(const char* zram_dev, uint64_t* mem_zram_dev) const {
-    std::string mmstat = ::android::base::StringPrintf("%s/%s", zram_dev, "mm_stat");
+    std::string mmstat = ::android::base::StrCat(zram_dev, "/mm_stat");
     auto mmstat_fp = std::unique_ptr<FILE, decltype(&fclose)>{fopen(mmstat.c_str(), "re"), fclose};
     if (mmstat_fp != nullptr) {
         // only if we do have mmstat, use it. Otherwise, fall through to trying out the old
         // 'mem_used_total'
         if (fscanf(mmstat_fp.get(), "%*" SCNu64 " %*" SCNu64 " %" SCNu64, mem_zram_dev) != 1) {
-            PLOG(ERROR) << "Malformed mm_stat file in: " << zram_dev;
+            LOG(ERROR) << "Malformed mm_stat file in: " << zram_dev;
             return false;
         }
         return true;
     }
 
     std::string content;
-    if (::android::base::ReadFileToString(
-                ::android::base::StringPrintf("%s/mem_used_total", zram_dev), &content)) {
+        if (::android::base::ReadFileToString(::android::base::StrCat(zram_dev, "/mem_used_total"),
+                                              &content)) {
         *mem_zram_dev = strtoull(content.c_str(), NULL, 10);
         if (*mem_zram_dev == ULLONG_MAX) {
-            PLOG(ERROR) << "Malformed mem_used_total file for zram dev: " << zram_dev
+            LOG(ERROR) << "Malformed mem_used_total file for zram dev: " << zram_dev
                         << " content: " << content;
             return false;
         }
@@ -223,7 +247,9 @@ uint64_t SysMemInfo::mem_compacted_kb(const char* zram_dev_cstr) {
     // Slow path - multiple devices
     constexpr uint32_t kMaxZramDevices = 256;
     for (uint32_t i = 0; i < kMaxZramDevices; i++) {
-        std::string zram_dev_abspath = ::android::base::StringPrintf("/sys/block/zram%u/", i);
+        // Redirect /sys/block/zram<id> to the configured mock sysfs directory for offline testing.
+        std::string zram_dev_abspath =
+                ::android::base::StrCat(get_sysfs_dir(), "/block/zram", std::to_string(i), "/");
         if (access(zram_dev_abspath.c_str(), F_OK)) {
             // We assume zram devices appear in range 0-255 and appear always in sequence
             // under /sys/block. So, stop looking for them once we find one is missing.
@@ -244,7 +270,7 @@ uint64_t SysMemInfo::mem_compacted_kb(const char* zram_dev_cstr) {
 // Returns the total memory compacted in bytes which corresponds to the following formula
 // compacted memory = uncompressed memory size - compressed memory size
 bool SysMemInfo::GetTotalMemCompacted(const char* zram_dev, uint64_t* out_mem_compacted) {
-    std::string mmstat = ::android::base::StringPrintf("%s/%s", zram_dev, "mm_stat");
+    std::string mmstat = ::android::base::StrCat(zram_dev, "/mm_stat");
     auto mmstat_fp = std::unique_ptr<FILE, decltype(&fclose)>{fopen(mmstat.c_str(), "re"), fclose};
     if (mmstat_fp != nullptr) {
         uint64_t uncompressed_size_bytes;
@@ -252,7 +278,7 @@ bool SysMemInfo::GetTotalMemCompacted(const char* zram_dev, uint64_t* out_mem_co
 
         if (fscanf(mmstat_fp.get(), "%" SCNu64 "%" SCNu64, &uncompressed_size_bytes,
                    &compressed_size_bytes) != 2) {
-            PLOG(ERROR) << "Malformed mm_stat file in: " << zram_dev;
+            LOG(ERROR) << "Malformed mm_stat file in: " << zram_dev;
             *out_mem_compacted = 0;
             return false;
         }
@@ -267,8 +293,10 @@ bool SysMemInfo::GetTotalMemCompacted(const char* zram_dev, uint64_t* out_mem_co
 
 // Public methods
 uint64_t ReadVmallocInfo(const char* path) {
+    std::string redirected_path = redirect_path(path);
     uint64_t vmalloc_total = 0;
-    auto fp = std::unique_ptr<FILE, decltype(&fclose)>{fopen(path, "re"), fclose};
+    auto fp =
+            std::unique_ptr<FILE, decltype(&fclose)>{fopen(redirected_path.c_str(), "re"), fclose};
     if (fp == nullptr) {
         return vmalloc_total;
     }
@@ -310,7 +338,7 @@ static bool ReadSysfsFile(const std::string& path, uint64_t* value) {
 
     *value = strtoull(content.c_str(), NULL, 10);
     if (*value == ULLONG_MAX) {
-        PLOG(ERROR) << "Invalid file format: " << path;
+        LOG(ERROR) << "Invalid file format: " << path;
         return false;
     }
 
@@ -434,7 +462,7 @@ bool ReadPerProcessGpuMem([[maybe_unused]] std::unordered_map<uint32_t, uint64_t
     out->clear();
 
     auto map_key = map.getFirstKey();
-    if (!map_key.ok()) {
+    if (!map_key.has_value()) {
         return true;
     }
 
@@ -443,7 +471,7 @@ bool ReadPerProcessGpuMem([[maybe_unused]] std::unordered_map<uint32_t, uint64_t
         uint32_t pid = key;  // BPF Key [32-bits GPU ID | 32-bits PID]
 
         auto gpu_mem = map.readValue(key);
-        if (!gpu_mem.ok()) {
+        if (!gpu_mem.has_value()) {
             LOG(ERROR) << "Invalid file format: " << kBpfGpuMemTotalMap;
             return false;
         }
@@ -456,7 +484,7 @@ bool ReadPerProcessGpuMem([[maybe_unused]] std::unordered_map<uint32_t, uint64_t
         }
 
         map_key = map.getNextKey(key);
-    } while (map_key.ok());
+    } while (map_key.has_value());
 
     return true;
 #else
@@ -488,7 +516,7 @@ bool ReadProcessGpuUsageKb([[maybe_unused]] uint32_t pid, [[maybe_unused]] uint3
 
     auto res = map.readValue(kBpfKeyGpuUsage);
 
-    if (res.ok()) {
+    if (res.has_value()) {
         gpu_mem = res.value();
     } else if (res.error().code() == ENOENT) {
         gpu_mem = 0;
@@ -541,17 +569,13 @@ bool ReadKernelCmaUsageKb(uint64_t* size, const std::string& cma_stats_sysfs_pat
         if (!strcmp(dent->d_name, ".") || !strcmp(dent->d_name, "..")) continue;
 
         uint64_t allocPagesSuccess;
-        std::string allocPagesSuccessPath = ::android::base::StringPrintf(
-                                                "%s/%s/alloc_pages_success",
-                                                cma_stats_sysfs_path.c_str(),
-                                                dent->d_name);
+        std::string allocPagesSuccessPath = ::android::base::StrCat(
+                cma_stats_sysfs_path, "/", dent->d_name, "/alloc_pages_success");
         if (!ReadSysfsFile(allocPagesSuccessPath, &allocPagesSuccess)) return false;
 
         uint64_t releasePagesSuccess;
-        std::string releasePagesSuccessPath = ::android::base::StringPrintf(
-                                                "%s/%s/release_pages_success",
-                                                cma_stats_sysfs_path.c_str(),
-                                                dent->d_name);
+        std::string releasePagesSuccessPath = ::android::base::StrCat(
+                cma_stats_sysfs_path, "/", dent->d_name, "/release_pages_success");
         if (!ReadSysfsFile(releasePagesSuccessPath, &releasePagesSuccess)) return false;
 
         totalKernelCmaUsageKb += allocPagesSuccess - releasePagesSuccess;
@@ -609,13 +633,13 @@ static bool getSlabCacheTotalMemUsage(const std::string& name,
 
     unsigned long pagesPerSlab = strtoul(slabCells[kPagesPerSlabIdx].c_str(), nullptr, 10);
     if (pagesPerSlab == ULONG_MAX) {
-        PLOG(ERROR) << "Failed to parse pages per slab cell for slab cache: " << name;
+        LOG(ERROR) << "Failed to parse pages per slab cell for slab cache: " << name;
         return false;
     }
 
     unsigned long numSlabs = strtoul(slabCells[kNumSlabsIdx].c_str(), nullptr, 10);
     if (numSlabs == ULONG_MAX) {
-        PLOG(ERROR) << "Failed to parse number of slabs for slab cache: " << name;
+        LOG(ERROR) << "Failed to parse number of slabs for slab cache: " << name;
         return false;
     }
 
@@ -623,38 +647,31 @@ static bool getSlabCacheTotalMemUsage(const std::string& name,
     return true;
 }
 
-static bool validateSlabInfoVersion(const std::unique_ptr<FILE, decltype(&fclose)>& fp) {
-    char* versionLine = nullptr;
-    size_t size = 0;
+static bool validateSlabInfoVersion(std::ifstream& slabInfoFile) {
+    std::string versionLine;
 
-    if (getline(&versionLine, &size, fp.get()) < 0) {
-        PLOG(ERROR) << "Failed to read slabinfo header";
+    if (!std::getline(slabInfoFile, versionLine)) {
+        LOG(ERROR) << "Failed to read slabinfo header";
         return false;
     }
 
-    const unsigned int kSupportedMajorVersion = 2;
-    const unsigned int kSupportedMinorVersion = 1;
     unsigned int majorVersion, minorVersion;
-    bool ret = true;
-
-    if (sscanf(versionLine, "slabinfo - version: %d.%d", &majorVersion, &minorVersion) != 2) {
+    if (sscanf(versionLine.c_str(),
+               "slabinfo - version: %u.%u", &majorVersion, &minorVersion) != 2) {
         LOG(ERROR) << "Failed to parse slabinfo header";
-        ret = false;
-        goto out;
+        return false;
     }
 
     // We only support slabinfo - version 2.1 at the moment.
+    const unsigned int kSupportedMajorVersion = 2;
+    const unsigned int kSupportedMinorVersion = 1;
     if (!((majorVersion == kSupportedMajorVersion) && (minorVersion == kSupportedMinorVersion))) {
         LOG(ERROR) << "Current slabinfo version: " << majorVersion << "." << minorVersion
                    << " is not supported";
-        ret = false;
-        goto out;
+        return false;
     }
 
-    ret = true;
-out:
-    free(versionLine);
-    return ret;
+    return true;
 }
 
 bool ReadSlabInfo(std::unordered_map<std::string, SlabCacheStats>* out,
@@ -665,41 +682,37 @@ bool ReadSlabInfo(std::unordered_map<std::string, SlabCacheStats>* out,
     }
     out->clear();
 
-    auto slabInfoFp = std::unique_ptr<FILE, decltype(&fclose)>{fopen(slabInfoPath.c_str(), "re"),
-                                                               fclose};
-    if (slabInfoFp == nullptr) {
-        PLOG(ERROR) << "Failed to read slabinfo file: " << slabInfoPath;
+    std::string redirected_path = redirect_path(slabInfoPath);
+    std::ifstream slabInfoFile(redirected_path);
+    if (!slabInfoFile) {
+        LOG(ERROR) << "Failed to read slabinfo file: " << redirected_path;
         return false;
     }
 
-    if (!validateSlabInfoVersion(slabInfoFp)) {
+    if (!validateSlabInfoVersion(slabInfoFile)) {
         return false;
     }
 
-    char* line = nullptr;
-    size_t size = 0;
+    std::string line;
     // Discard second line, since it's not useful.
-    if (getline(&line, &size, slabInfoFp.get()) < 0) {
+    if (!std::getline(slabInfoFile, line)) {
         return false;
     }
 
     const unsigned int kSlabInfoNrCells = 16;
     const unsigned int kSlabCacheNameIdx = 0;
-    bool ret = true;
-    while(getline(&line, &size, slabInfoFp.get()) > 0) {
-        std::vector<std::string> cells = ::android::base::Tokenize(std::string(line), " ");
+    while (std::getline(slabInfoFile, line)) {
+        std::vector<std::string> cells = ::android::base::Tokenize(line, " ");
         if (cells.size() != kSlabInfoNrCells) {
             LOG(ERROR) << "Number of entries per-row: " << cells.size() << " does not match "
                        << "expected number of entries: " << kSlabInfoNrCells;
-            ret = false;
-            break;
+            return false;
         }
 
         std::string name = cells[kSlabCacheNameIdx];
         SlabCacheStats stats;
         if (!getSlabCacheTotalMemUsage(name, cells, &stats.totalMemUsageKb)) {
-            ret = false;
-            break;
+            return false;
         }
 
         const auto& iter = out->find(name);
@@ -712,8 +725,8 @@ bool ReadSlabInfo(std::unordered_map<std::string, SlabCacheStats>* out,
             iter->second.totalMemUsageKb += stats.totalMemUsageKb;
         }
     }
-    free(line);
-    return ret;
+
+    return true;
 }
 
 }  // namespace meminfo

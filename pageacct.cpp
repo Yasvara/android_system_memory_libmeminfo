@@ -21,7 +21,8 @@
 #include <android-base/logging.h>
 #include <android-base/unique_fd.h>
 
-#include "meminfo_private.h"
+#include <meminfo/procmeminfo.h>
+#include <meminfo_private.h>
 
 using unique_fd = ::android::base::unique_fd;
 
@@ -40,6 +41,10 @@ static bool is_page_size_emulated() {
 #endif
 }
 
+bool PageAcct::KernelHasPageIdle() {
+    return (access("/sys/kernel/mm/page_idle/bitmap", R_OK | W_OK) == 0);
+}
+
 bool PageAcct::InitPageAcct(bool pageidle_enable) {
     if (is_page_size_emulated()) {
         return true;
@@ -51,18 +56,20 @@ bool PageAcct::InitPageAcct(bool pageidle_enable) {
     }
 
     if (kpagecount_fd_ < 0) {
-        unique_fd count_fd(TEMP_FAILURE_RETRY(open("/proc/kpagecount", O_RDONLY | O_CLOEXEC)));
+        std::string path = get_procfs_dir() + "/kpagecount";
+        unique_fd count_fd(TEMP_FAILURE_RETRY(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
         if (count_fd < 0) {
-            PLOG(ERROR) << "Failed to open /proc/kpagecount";
+            PLOG(ERROR) << "Failed to open " << path;
             return false;
         }
         kpagecount_fd_ = std::move(count_fd);
     }
 
     if (kpageflags_fd_ < 0) {
-        unique_fd flags_fd(TEMP_FAILURE_RETRY(open("/proc/kpageflags", O_RDONLY | O_CLOEXEC)));
+        std::string path = get_procfs_dir() + "/kpageflags";
+        unique_fd flags_fd(TEMP_FAILURE_RETRY(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
         if (flags_fd < 0) {
-            PLOG(ERROR) << "Failed to open /proc/kpageflags";
+            PLOG(ERROR) << "Failed to open " << path;
             return false;
         }
         kpageflags_fd_ = std::move(flags_fd);

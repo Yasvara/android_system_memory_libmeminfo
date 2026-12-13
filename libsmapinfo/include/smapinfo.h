@@ -29,8 +29,11 @@
 namespace android {
 namespace smapinfo {
 
+// The output format that can be specified by user.
+enum class Format { INVALID = 0, RAW, JSON, CSV };
+
 // The user-specified order to sort processes.
-enum class SortOrder { BY_PSS = 0, BY_RSS, BY_USS, BY_VSS, BY_SWAP, BY_OOMADJ };
+enum class SortOrder { BY_PSS = 0, BY_RSS, BY_USS, BY_VSS, BY_SWAP, BY_OOMADJ, BY_NONE };
 
 // Populates the input set with all pids present in the /proc directory. Only
 // returns false if /proc could not be opened, returns true otherwise.
@@ -51,7 +54,7 @@ bool run_procrank(uint64_t pgflags, uint64_t pgflags_mask, const std::set<pid_t>
 bool run_librank(uint64_t pgflags, uint64_t pgflags_mask, const std::set<pid_t>& pids,
                  const std::string& lib_prefix, bool all_libs,
                  const std::vector<std::string>& excluded_libs, uint16_t mapflags_mask,
-                 android::meminfo::Format format, SortOrder sort_order, bool reverse_sort,
+                 Format format, SortOrder sort_order, bool reverse_sort,
                  std::map<pid_t, ProcessRecord>* processrecords_ptr, std::ostream& out,
                  std::ostream& err);
 
@@ -59,9 +62,19 @@ bool run_librank(uint64_t pgflags, uint64_t pgflags_mask, const std::set<pid_t>&
 // Returns false if there are no maps associated with 'pid' or if the file
 // denoted by 'filename' is malformed.
 bool run_showmap(pid_t pid, const std::string& filename, bool terse, bool verbose, bool show_addr,
-                 bool quiet, android::meminfo::Format format,
+                 bool quiet, Format format,
                  std::map<pid_t, ProcessRecord>* processrecords_ptr, std::ostream& out,
                  std::ostream& err);
+
+// Displays procmem information for the provided pid.
+// Returns false if maps could not be read or if reset_wss is true but reset failed.
+bool run_procmem(pid_t pid, bool show_wss, bool hide_zeroes, bool use_pageidle, bool reset_wss,
+                 SortOrder sort_order, std::ostream& out, std::ostream& err);
+
+// Displays wsstop information for the provided pid.
+// Returns false if kernel lacks page idle support.
+bool run_wsstop(pid_t pid, int32_t delay, int32_t total, bool only_private, std::ostream& out,
+                std::ostream& err);
 
 // Runs procrank, librank, and showmap with a single read of smaps. Default
 // arguments are used for all tools (except quiet output for showmap). This
